@@ -242,12 +242,17 @@ textarea.txt{height:80px;padding:10px 14px;font-size:15px}
 <div id="undo" hidden><span id="undot"></span><button data-act="undo">เลิกทำ</button></div>
 <div class="ob" id="ob" hidden></div>
 
+<script src="firebase-config.js" onerror="window.FIREBASE_CONFIG=null"></script>
 <script>
 {
 /* ---------- Platform layer: the only part that changes for the Play Store app (Firebase / Capacitor) ---------- */
 const Platform = {
-  mode: 'local', ref: null,
+  mode: 'local', ref: null, fb: null,
   async init(){
+    if(window.FIREBASE_CONFIG&&window.FIREBASE_CONFIG.apiKey){
+      try{ this.fb=(await import('./platform-firebase.js')).FirebasePlatform; this.user=await this.fb.ready; this.mode='firebase'; return; }
+      catch(e){ console.error(e); this.fb=null; this.fbError=true; this.mode='local'; return; }
+    }
     try{
       const use = window.claude && window.claude.use;
       if(use){
@@ -258,12 +263,14 @@ const Platform = {
     }catch(e){ this.ref=null; this.mode='local'; }
   },
   async load(){
+    if(this.fb){ try{ return await this.fb.load(); }catch(e){ toast('โหลดข้อมูลจากคลาวด์ไม่สำเร็จ'); return null; } }
     if(this.ref){ try{ const s = await this.ref.get(); if(s.exists){ const d=s.data(); return d && d.json ? JSON.parse(d.json) : null; } return null; }catch(e){} }
     try{ const t = localStorage.getItem('wp-state'); return t ? JSON.parse(t) : null; }catch(e){ return null; }
   },
   async save(state){
     const json = JSON.stringify(state);
     try{ localStorage.setItem('wp-state', json); }catch(e){}
+    if(this.fb){ try{ await this.fb.save(json); }catch(e){ toast('บันทึกขึ้นคลาวด์ไม่สำเร็จ เก็บไว้ในเครื่องแล้ว'); } return; }
     if(this.ref){ try{ await this.ref.set({json, savedAt:new Date().toISOString()}); }catch(e){ toast('บันทึกขึ้นคลาวด์ไม่สำเร็จ เก็บไว้ในเครื่องแล้ว'); } }
   },
   voice:{
@@ -501,7 +508,7 @@ function renderLogin(){
   const o=$('#ob');o.hidden=false;
   const pick=`<div style="flex-grow:1"></div><h1 style="font-size:32px">เข้าสู่ระบบ<br>เพื่อเริ่มใช้งาน</h1><p style="margin:0;color:var(--mu)">ข้อมูลของคุณจะซิงก์ระหว่างมือถือ คอมพิวเตอร์ และนาฬิกา ทดลองใช้ฟรี ${TRIAL_DAYS} วัน ทุกฟังก์ชัน</p><div style="flex-grow:1"></div>
   <div class="login"><button class="lgb" data-act="login" data-v="google">${GI}ดำเนินการต่อด้วย Google</button><button class="lgb" data-act="login" data-v="facebook">${FI}ดำเนินการต่อด้วย Facebook</button><div class="or">หรือ</div><button class="lgb dark" data-act="lgmode" data-v="email">ใช้อีเมล</button></div>
-  <p class="note" style="margin:0">การเข้าสู่ระบบถือว่ายอมรับ <u>เงื่อนไขการใช้งาน</u> และ <u>นโยบายความเป็นส่วนตัว</u><br>ตัวทดลอง: ยังไม่ล็อกอินจริง ข้อมูลเก็บในบัญชี claude.ai ของคุณ</p>`;
+  <p class="note" style="margin:0">การเข้าสู่ระบบถือว่ายอมรับ <u>เงื่อนไขการใช้งาน</u> และ <u>นโยบายความเป็นส่วนตัว</u>${Platform.fb?'':'<br>โหมดตัวอย่าง: ยังไม่ล็อกอินจริง'}</p>`;
   const em=`<button class="ghost" data-act="lgmode" data-v="pick" style="align-self:flex-start">‹ ย้อนกลับ</button><h1>${LG.signup?'สมัครด้วยอีเมล':'เข้าสู่ระบบด้วยอีเมล'}</h1>
   <label class="lbl" for="lge">อีเมล</label><input class="txt" id="lge" type="email" autocomplete="email" inputmode="email" placeholder="you@example.com">
   <label class="lbl" for="lgp">รหัสผ่าน (อย่างน้อย 8 ตัว)</label><input class="txt" id="lgp" type="password" autocomplete="${LG.signup?'new-password':'current-password'}">
@@ -510,16 +517,26 @@ function renderLogin(){
   o.innerHTML=`<div class="in">${LG.mode==='email'?em:pick}</div>`;
   if(LG.mode==='email')setTimeout(()=>{const x=$('#lge');if(x)x.focus()},60);
 }
-function doLogin(prov){
-  let email='',name='';
-  if(prov==='email'){email=$('#lge').value.trim();const pw=$('#lgp').value;
+async function doLogin(prov){
+  if(Platform.fbError){toast('เชื่อมต่อระบบบัญชีไม่ได้ ตรวจอินเทอร์เน็ตแล้วเปิดแอปใหม่');return;}
+  let email='',name='',pw='';
+  if(prov==='email'){email=$('#lge').value.trim();pw=$('#lgp').value;
     if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){toast('ใส่อีเมลให้ถูกต้อง');$('#lge').focus();return;}
     if(pw.length<8){toast('รหัสผ่านอย่างน้อย 8 ตัว');$('#lgp').focus();return;}
     name=email.split('@')[0];}
   else{name=prov==='google'?'ผู้ใช้ Google':'ผู้ใช้ Facebook';email='(แอปจริงจะแสดงอีเมลของบัญชี)';}
+  if(Platform.fb){
+    let u;try{u=await Platform.fb.signIn(prov,email,pw,!!LG.signup);}catch(e){toast(e.message);return;}
+    const d=await Platform.load();
+    if(d&&d.v===1)useState(d);
+    if(!S.account)S.account={since:today(),trialEnd:add(today(),TRIAL_DAYS),plan:'',renew:''};
+    Object.assign(S.account,{provider:u.provider,name:u.name,email:u.email});
+    LG={mode:'pick'};save();applyLook();render();toast('เข้าสู่ระบบแล้ว');if(S.onboarded)boot2();return;
+  }
   S.account={provider:prov,name,email,since:today(),trialEnd:add(today(),TRIAL_DAYS),plan:'',renew:''};
   LG={mode:'pick'};save();render();toast(`เข้าสู่ระบบแล้ว ทดลองฟรีถึง ${fmt(S.account.trialEnd)}`);if(S.onboarded)boot2();
 }
+function useState(d){const f=fresh();S=Object.assign(f,d);S.settings=Object.assign(fresh().settings,d.settings);S.off=S.off||{};S.autoSkip=S.autoSkip||{};}
 function paySheet(blocked){
   const a=S.account,st=acctState();Q={plan:a&&a.plan||'yearly'};
   openSheet(`<h2>${blocked?'หมดช่วงทดลองแล้ว':'สมาชิก Weekly Planner'}</h2><p style="margin:0;color:var(--mu);font-size:14px">${blocked?'ข้อมูลยังอยู่ครบ ดูได้อย่างเดียว สมัครเพื่อแก้ไขและเพิ่มงานต่อ':'ทุกฟังก์ชันอยู่ในสมาชิก ยกเลิกได้ทุกเมื่อ'}</p>
@@ -537,7 +554,7 @@ function accountHTML(){
   <div class="prev" style="${st==='expired'?'background:var(--warn)':''}">${status}</div>
   <div class="two">${st==='paid'?'<button class="btn" data-act="pmanage">จัดการสมาชิก</button>':'<button class="btn" data-act="pay" style="background:var(--ac);color:#1F1F1F;border-color:var(--ac);font-weight:600">สมัครสมาชิก</button>'}<button class="btn" data-act="prestore">กู้คืนการซื้อ</button></div>
   <div class="two"><button class="btn" data-act="pexport">ส่งออกข้อมูล</button><button class="btn" data-act="logout">ออกจากระบบ</button></div>
-  <details class="more"><summary>ทดลองสถานะ (เฉพาะตัวทดลอง)</summary><div class="seg">${[['trial','ทดลองฟรี'],['expired','หมดทดลอง'],['paid','สมาชิก']].map(([v,l])=>`<button class="chip sm ${st===v?'on':''}" data-act="psim" data-v="${v}">${l}</button>`).join('')}</div></details>`;
+  ${Platform.fb?'':`<details class="more"><summary>ทดลองสถานะ (เฉพาะตัวทดลอง)</summary><div class="seg">${[['trial','ทดลองฟรี'],['expired','หมดทดลอง'],['paid','สมาชิก']].map(([v,l])=>`<button class="chip sm ${st===v?'on':''}" data-act="psim" data-v="${v}">${l}</button>`).join('')}</div></details>`}`;
 }
 
 /* ---------- sheets ---------- */
@@ -767,7 +784,7 @@ function settingsSheet(){
   <div class="sec" style="margin:0">สมาร์ทวอทช์ (Wear OS)</div>${cb('watch.tile','ไทล์งานถัดไป')}${cb('watch.eod','แจ้งเตือนสิ้นวันบนนาฬิกา')}${cb('watch.voice','เพิ่มงานด้วยเสียงจากนาฬิกา')}
   <p class="note" style="margin:0">วิดเจ็ตและนาฬิกาใช้ได้ในแอป Android จริง ตอนนี้บันทึกค่าที่เลือกไว้ก่อน</p>
   <button class="btn" data-act="eod">ทดลองแจ้งเตือนสิ้นวัน</button>
-  <p class="note" style="margin:0">บันทึกข้อมูล: ${Platform.mode==='cloud'?'บัญชี claude.ai ของคุณ (ส่วนตัว)':'ในเครื่องนี้'} · ภาษาอังกฤษจะมาในแอปจริง</p>
+  <p class="note" style="margin:0">บันทึกข้อมูล: ${Platform.mode==='firebase'?'บัญชีของคุณบนคลาวด์ (ส่วนตัว)':Platform.mode==='cloud'?'บัญชี claude.ai ของคุณ (ส่วนตัว)':'ในเครื่องนี้'} · ภาษาอังกฤษจะมาในแอปจริง</p>
   <button class="btn" data-act="reset" id="rst">ล้างข้อมูลงานทั้งหมด</button>
   ${accountHTML()}
   <button class="btn" data-act="delacct" style="border-color:var(--warn);background:var(--warn)">ลบบัญชีและข้อมูลทั้งหมด</button>
@@ -816,15 +833,17 @@ function loadSample(){
 /* ---------- events ---------- */
 const act={
   login:v=>doLogin(v), lgmode:v=>{LG={mode:v,signup:false};renderLogin();}, lgsign:()=>{LG.signup=!LG.signup;renderLogin();},
-  lgforgot:()=>toast('ในแอปจริงจะส่งลิงก์ตั้งรหัสผ่านใหม่ไปที่อีเมล'),
+  lgforgot:async()=>{const e=$('#lge').value.trim();if(!Platform.fb){toast('ในแอปจริงจะส่งลิงก์ตั้งรหัสผ่านใหม่ไปที่อีเมล');return;}if(!e){toast('ใส่อีเมลก่อน');$('#lge').focus();return;}try{await Platform.fb.resetPassword(e);toast('ส่งลิงก์ตั้งรหัสผ่านใหม่ไปที่อีเมลแล้ว');}catch(x){toast(x.message);}},
   pay:()=>paySheet(false), pplan:(v,id,el)=>{Q.plan=v;document.querySelectorAll('.plan').forEach(b=>b.classList.toggle('on',b===el));},
   pbuy:()=>{const a=S.account;a.plan=Q.plan;a.renew=Q.plan==='yearly'?add(today(),365):add(today(),30);save();closeSheet();toast(`สมัคร${PRICE[a.plan][1]}แล้ว (จำลอง)`);},
   prestore:()=>{const a=S.account;if(a&&a.plan){a.renew=a.renew<today()?add(today(),30):a.renew;save();closeSheet();toast('กู้คืนการซื้อแล้ว');}else toast('ไม่พบการซื้อในบัญชี Google Play นี้');},
   pmanage:()=>toast('ในแอปจริงจะเปิดหน้าจัดการสมาชิกของ Google Play'),
   pexport:()=>toast('ในแอปจริงจะส่งออกงานทั้งหมดเป็นไฟล์'),
   psim:v=>{const a=S.account;if(v==='trial'){a.plan='';a.renew='';a.trialEnd=add(today(),TRIAL_DAYS);}if(v==='expired'){a.plan='';a.renew='';a.trialEnd=add(today(),-1);}if(v==='paid'){a.plan='monthly';a.renew=add(today(),30);}save();closeSheet();settingsSheet();},
-  logout:()=>{S.account=null;save();closeSheet();toast('ออกจากระบบแล้ว (ข้อมูลยังอยู่ในบัญชี)');},
-  delacct:(v,id,el)=>{if(!Q.delArm){Q.delArm=true;el.textContent='แตะอีกครั้งเพื่อลบบัญชีและข้อมูลถาวร';return;}S=fresh();OB={step:0,cats:[],hours:[0,8,8,8,8,8,4],tpl:{}};save();$('#ov').hidden=true;render();toast('ลบบัญชีแล้ว');},
+  logout:async()=>{if(Platform.fb){await Platform.fb.signOut();try{localStorage.removeItem('wp-state')}catch(e){}S=fresh();OB={step:0,cats:[],hours:[0,8,8,8,8,8,4],tpl:{}};}else{S.account=null;save();}closeSheet();toast('ออกจากระบบแล้ว (ข้อมูลยังอยู่ในบัญชี)');},
+  delacct:async(v,id,el)=>{if(!Q.delArm){Q.delArm=true;el.textContent='แตะอีกครั้งเพื่อลบบัญชีและข้อมูลถาวร';return;}
+    if(Platform.fb){try{await Platform.fb.deleteAccount();}catch(x){toast(x.message);return;}try{localStorage.removeItem('wp-state')}catch(e){}S=fresh();OB={step:0,cats:[],hours:[0,8,8,8,8,8,4],tpl:{}};$('#ov').hidden=true;render();toast('ลบบัญชีแล้ว');return;}
+    S=fresh();OB={step:0,cats:[],hours:[0,8,8,8,8,8,4],tpl:{}};save();$('#ov').hidden=true;render();toast('ลบบัญชีแล้ว');},
   tab:v=>{view=v;if(v==='home')sel=today();if(v==='month')mOff=0;render();scrollTo(0,0);},
   pick:v=>{sel=v;render();},
   wk:v=>{sel=+v?add(sel,7*(+v)):today();render();},
@@ -955,9 +974,9 @@ function boot2(){
   Platform.notify.schedule(S.settings.eod);
 }
 (async()=>{
-  await Promise.race([Platform.init(),new Promise(r=>setTimeout(r,4000))]);
+  await (window.FIREBASE_CONFIG&&window.FIREBASE_CONFIG.apiKey?Platform.init():Promise.race([Platform.init(),new Promise(r=>setTimeout(r,4000))]));
   const d=await Platform.load();
-  if(d&&d.v===1){const f=fresh();S=Object.assign(f,d);S.settings=Object.assign(fresh().settings,d.settings);S.off=S.off||{};S.autoSkip=S.autoSkip||{};}
+  if(Platform.fb&&!Platform.user){S=fresh();}else if(d&&d.v===1)useState(d);
   applyTheme();render();if(S.onboarded&&S.account)boot2();
 })();
 }
